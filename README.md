@@ -1,17 +1,27 @@
 # Kronos
 
-A production-grade Kubernetes platform built with **Infrastructure-as-Code**, deployed on **Azure Kubernetes Service (AKS)** with **automated CI/CD**.
+A production-grade Kubernetes platform built with **Infrastructure-as-Code**, targeting **Azure Kubernetes Service (AKS)**, **Amazon Elastic Kubernetes Service (EKS)**, and **Google Kubernetes Engine (GKE)** with containerized deployment and **automated CI/CD**.
 
 ## Overview
 
-Kronos is a complete end-to-end deployment solution featuring:
+Kronos is an end-to-end Kubernetes deployment solution featuring:
 
-- **Infrastructure**: Azure VNet, subnets, and AKS cluster managed by Terraform
+- **Infrastructure**: Multi-cloud Terraform configurations (Azure AKS ready; AWS EKS in progress in `terraform/aws/`; GCP GKE deployment guide included with Terraform planned)
 - **Application**: Python Flask app containerized with Docker, deployed to Kubernetes
-- **Automation**: Azure DevOps pipeline for build, test, and deploy
+- **Automation**: Azure DevOps pipeline (`azure-pipelines.yml`) for build, test, and deploy to AKS
 - **Production-Ready**: Health checks, resource limits, security context, pod anti-affinity
 
+### Cloud Provider Support
+
+| Cloud | Kubernetes Service | Container Registry | Terraform Path | Status |
+|-------|-------------------|-------------------|----------------|--------|
+| **Azure** | Azure Kubernetes Service (AKS) | Azure Container Registry (ACR) | [terraform/azure/](terraform/azure/) | Production-ready |
+| **AWS** | Amazon EKS (`eks-ue-vervea-cluster`) | Amazon ECR | [terraform/aws/](terraform/aws/) | Work in progress (`cluster.tf` commented out; VPC & IAM defined) |
+| **GCP** | Google Kubernetes Engine (GKE) | Artifact Registry | — | Manual `gcloud` setup (Terraform configs not yet implemented) |
+
 ## Architecture
+
+### Azure (AKS)
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
@@ -53,17 +63,61 @@ Kronos is a complete end-to-end deployment solution featuring:
 └─────────────────────────────────────────────────────────────┘
 ```
 
+### AWS (EKS)
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                     AWS Account (us-east-1)                  │
+├─────────────────────────────────────────────────────────────┤
+│  IAM Role: role-eks-vervea        Container Registry (ECR)  │
+│  VPC: vpc-ue-vervea (10.0.0.0/16) • <account>.dkr.ecr...    │
+│  ├── Subnet A: 10.0.1.0/24 (AZ 0)                           │
+│  ├── Subnet B: 10.0.2.0/24 (AZ 1)                           │
+│  └── Subnet C: 10.0.3.0/24 (AZ 2)                           │
+│         │                                                   │
+│         ▼                                                   │
+│  EKS Cluster: eks-ue-vervea-cluster (Kubernetes 1.35)       │
+│  └── Kronos Namespace (2 Flask pods + LoadBalancer Service) │
+└─────────────────────────────────────────────────────────────┘
+```
+
+### GCP (GKE)
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                        GCP Project                           │
+├─────────────────────────────────────────────────────────────┤
+│  VPC Network + Subnets             Artifact Registry        │
+│         │                          • <region>-docker.pkg.dev│
+│         ▼                                    │              │
+│  GKE Cluster ◄───────────────────────────────┘              │
+│  └── Kronos Namespace (2 Flask pods + LoadBalancer Service) │
+└─────────────────────────────────────────────────────────────┘
+```
+
 ## Prerequisites
 
-### Local Development
+### Local Development (All Clouds)
 
 - **Terraform** >= 1.5.0: [Install Terraform](https://www.terraform.io/downloads)
-- **Azure CLI**: [Install Azure CLI](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli)
 - **kubectl** >= 1.26: [Install kubectl](https://kubernetes.io/docs/tasks/tools/)
-- **Docker** (optional, for local testing): [Install Docker](https://www.docker.com/products/docker-desktop)
-- **Azure subscription** with Contributor or Owner role
+- **Docker** (optional, for local testing & image builds): [Install Docker](https://www.docker.com/products/docker-desktop)
 
-### CI/CD Pipeline
+### Cloud-Specific CLIs & Accounts
+
+- **Azure**:
+  - **Azure CLI**: [Install Azure CLI](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli)
+  - **Azure subscription** with Contributor or Owner role
+- **AWS**:
+  - **AWS CLI v2**: [Install AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html)
+  - **AWS account** with IAM permissions for VPC, IAM, EKS, and ECR
+  - **HCP Terraform / Terraform Cloud** access (`Vervea` organization, `state-kronos-aws` workspace)
+- **GCP**:
+  - **Google Cloud CLI (`gcloud`)**: [Install gcloud CLI](https://cloud.google.com/sdk/docs/install)
+  - **`gke-gcloud-auth-plugin`**: `gcloud components install gke-gcloud-auth-plugin`
+  - **GCP project** with billing enabled and permissions for GKE (`container.googleapis.com`) and Artifact Registry (`artifactregistry.googleapis.com`)
+
+### CI/CD Pipeline (Azure DevOps)
 
 - **Azure DevOps organization** with the project set up
 - **Azure Container Registry (ACR)** in your subscription
@@ -73,7 +127,13 @@ Kronos is a complete end-to-end deployment solution featuring:
 
 ## Quick Start
 
-### 1. Prepare Azure Prerequisites
+Choose your target cloud provider below to provision the Kubernetes cluster, then follow the shared application deployment steps.
+
+---
+
+### Option A: Azure (AKS)
+
+#### 1. Prepare Azure Prerequisites
 
 ```bash
 # Login to Azure
@@ -96,7 +156,7 @@ az storage container create \
   --account-name tfstateaccount
 ```
 
-### 2. Deploy Infrastructure
+#### 2. Deploy Azure Infrastructure
 
 ```bash
 cd terraform/azure
@@ -116,7 +176,7 @@ terraform apply
 - `kube_config`: Kubernetes configuration
 - `resource_group_names`: Created resource groups
 
-### 3. Get Kubeconfig
+#### 3. Get AKS Kubeconfig
 
 ```bash
 # Download kubeconfig locally
@@ -128,7 +188,118 @@ kubectl get nodes
 kubectl get ns
 ```
 
-### 4. Deploy Application
+---
+
+### Option B: AWS (EKS)
+
+> [!NOTE]
+> The AWS configuration in [terraform/aws/](terraform/aws/) currently provisions the VPC (`10.0.0.0/16`), three availability-zone subnets (`10.0.1.0/24`, `10.0.2.0/24`, `10.0.3.0/24`), and the EKS IAM role (`role-eks-vervea`) in `us-east-1`. The `aws_eks_cluster` resource in [terraform/aws/cluster.tf](terraform/aws/cluster.tf) is currently commented out, and compute/node groups (e.g., EKS Auto Mode or managed node groups) must be enabled/added before deploying workloads.
+
+#### 1. Prepare AWS & Terraform Cloud Prerequisites
+
+```bash
+# Configure AWS credentials
+aws configure
+aws sts get-caller-identity
+
+# Authenticate with HCP Terraform / Terraform Cloud (workspace: state-kronos-aws, org: Vervea)
+terraform login
+```
+
+#### 2. Deploy AWS Infrastructure
+
+1. Review and uncomment the `aws_eks_cluster.eks_ue_vervea_cluster` resource in [terraform/aws/cluster.tf](terraform/aws/cluster.tf) (configured for Kubernetes `1.35` with `API` authentication mode).
+2. Run Terraform:
+
+```bash
+cd terraform/aws
+
+# Initialize Terraform
+terraform init
+
+# Review planned changes
+terraform plan
+
+# Apply infrastructure
+terraform apply
+```
+
+#### 3. Push Image to Amazon ECR & Get EKS Kubeconfig
+
+```bash
+# Create ECR repository (once)
+aws ecr create-repository --repository-name kronos --region us-east-1
+
+# Authenticate Docker to ECR
+aws ecr get-login-password --region us-east-1 | \
+  docker login --username AWS --password-stdin YOUR_ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com
+
+# Build, tag, and push image
+docker build -t YOUR_ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com/kronos:latest .
+docker push YOUR_ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com/kronos:latest
+
+# Update kubeconfig for EKS
+aws eks update-kubeconfig --region us-east-1 --name eks-ue-vervea-cluster
+
+# Verify cluster access
+kubectl get nodes
+```
+
+---
+
+### Option C: GCP (GKE)
+
+> [!NOTE]
+> A `terraform/gcp/` directory is not yet included in this repository. Use `gcloud` below to provision GKE and Artifact Registry, then deploy the shared manifests in [k8s/](k8s/).
+
+#### 1. Prepare GCP Prerequisites
+
+```bash
+# Authenticate and select project
+gcloud auth login
+gcloud config set project YOUR_PROJECT_ID
+gcloud config set compute/region us-central1
+
+# Enable required APIs
+gcloud services enable container.googleapis.com artifactregistry.googleapis.com
+```
+
+#### 2. Create GKE Cluster & Artifact Registry
+
+```bash
+# Create Artifact Registry repository (once)
+gcloud artifacts repositories create kronos-repo \
+  --repository-format=docker \
+  --location=us-central1 \
+  --description="Kronos container images"
+
+# Configure Docker authentication
+gcloud auth configure-docker us-central1-docker.pkg.dev
+
+# Build, tag, and push image
+docker build -t us-central1-docker.pkg.dev/YOUR_PROJECT_ID/kronos-repo/kronos:latest .
+docker push us-central1-docker.pkg.dev/YOUR_PROJECT_ID/kronos-repo/kronos:latest
+
+# Create GKE cluster (Autopilot or Standard)
+gcloud container clusters create-auto kronos-gke-cluster \
+  --region=us-central1
+
+# Fetch kubeconfig credentials
+gcloud container clusters get-credentials kronos-gke-cluster \
+  --region=us-central1
+
+# Verify cluster access
+kubectl get nodes
+```
+
+---
+
+### Deploy Application (All Clouds)
+
+Before applying the Kubernetes manifests, replace `REGISTRY` in [k8s/deployment.yaml](k8s/deployment.yaml) and [k8s/kustomization.yaml](k8s/kustomization.yaml) with your container registry path:
+- **Azure (ACR)**: `<your-acr>.azurecr.io`
+- **AWS (ECR)**: `<account-id>.dkr.ecr.us-east-1.amazonaws.com`
+- **GCP (Artifact Registry)**: `<region>-docker.pkg.dev/<project-id>/<repo>`
 
 ```bash
 # Option A: Manual deployment with kubectl
@@ -141,11 +312,11 @@ kubectl apply -k k8s/
 kubectl get deployment -n kronos
 kubectl get svc -n kronos
 
-# Get external IP
-kubectl get svc kronos-app -n kronos -o jsonpath='{.status.loadBalancer.ingress[0].ip}'
+# Get external IP / hostname (AWS ELB/NLB uses .hostname; AKS/GKE use .ip)
+kubectl get svc kronos-app -n kronos -o jsonpath='{.status.loadBalancer.ingress[0]}'
 ```
 
-### 5. Test the Application
+### Test the Application
 
 ```bash
 # Port-forward for local testing
@@ -200,7 +371,7 @@ kubectl port-forward svc/kronos-app -n kronos 8080:80
 
 ## Customization
 
-### Change Region
+### Azure
 
 ```bash
 cd terraform/azure
@@ -208,15 +379,19 @@ cd terraform/azure
 # Override region variable
 terraform plan -var="azure_region=West US 2"
 terraform apply -var="azure_region=West US 2"
-```
 
-### Scale Nodes
-
-```bash
 # Increase node count
 terraform plan -var="aks_node_count=3"
 terraform apply -var="aks_node_count=3"
 ```
+
+### AWS
+
+The configuration in [terraform/aws/](terraform/aws/) currently defines parameters directly in the `.tf` files:
+- **Region**: `us-east-1` in [terraform/aws/provider.tf](terraform/aws/provider.tf)
+- **VPC & Subnets**: `10.0.0.0/16` (`vpc-ue-vervea`) with subnets `10.0.1.0/24`, `10.0.2.0/24`, `10.0.3.0/24` in [terraform/aws/network.tf](terraform/aws/network.tf)
+- **EKS Cluster**: `eks-ue-vervea-cluster` (version `1.35`) in [terraform/aws/cluster.tf](terraform/aws/cluster.tf)
+- **IAM Role**: `role-eks-vervea` with EKS cluster/compute/storage/networking/load-balancing policies in [terraform/aws/iam.tf](terraform/aws/iam.tf)
 
 ### Update App Deployment
 
@@ -230,9 +405,9 @@ kubectl apply -f k8s/deployment.yaml
 kubectl rollout status deployment/kronos-app -n kronos
 ```
 
-## Terraform Variables
+## Terraform Variables (Azure)
 
-[See variables.tf](terraform/azure/variables.tf) for all customizable parameters:
+[See variables.tf](terraform/azure/variables.tf) for all customizable Azure parameters:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
@@ -270,19 +445,22 @@ kubectl describe pod -n kronos <pod-name>
 kubectl describe nodes
 ```
 
-**Service not getting LoadBalancer IP?**
+**Service not getting LoadBalancer IP/Hostname?**
 ```bash
-# AKS LoadBalancer may take 2-3 minutes
+# Cloud LoadBalancers (AKS, EKS, GKE) may take 2-3 minutes to provision
 watch kubectl get svc kronos-app -n kronos
 
-# Check service status
-kubectl get svc kronos-app -n kronos -o yaml
+# Check service status and events
+kubectl describe svc kronos-app -n kronos
 ```
 
 **Terraform apply fails?**
 ```bash
-# Check Azure CLI authentication
+# Azure: Check Azure CLI authentication
 az account show
+
+# AWS: Check AWS CLI authentication
+aws sts get-caller-identity
 
 # Check Terraform state
 terraform state list
@@ -291,24 +469,40 @@ terraform state list
 terraform refresh
 ```
 
+**GCP kubectl authentication fails?**
+```bash
+# Verify active project and credentials
+gcloud auth list
+gcloud config get-value project
+
+# Re-fetch GKE credentials
+gcloud container clusters get-credentials kronos-gke-cluster --region=us-central1
+```
+
 ## Project Structure
 
 ```
 Kronos/
 ├── app/                          # Python Flask application
 │   ├── app.py                    # Main app entry point
-│   ├── requirements.txt           # Python dependencies
-│   └── wsgi.py                    # WSGI entry point
+│   ├── requirements.txt          # Python dependencies
+│   └── wsgi.py                   # WSGI entry point
 ├── terraform/
-│   └── azure/                    # Azure infrastructure
-│       ├── provider.tf            # Provider config + backend
-│       ├── variables.tf           # Input variables
-│       ├── locals.tf              # Local values & naming
-│       ├── rg.tf                  # Resource Groups
-│       ├── network.tf             # VNet + subnets
-│       ├── cluster.tf             # AKS cluster
-│       └── outputs.tf             # Exported values
-├── k8s/                          # Kubernetes manifests
+│   ├── aws/                      # AWS infrastructure (EKS - WIP)
+│   │   ├── provider.tf           # AWS provider + HCP Terraform state
+│   │   ├── network.tf            # VPC + 3 AZ subnets
+│   │   ├── iam.tf                # EKS IAM role & policy attachments
+│   │   └── cluster.tf            # EKS cluster (currently commented out)
+│   └── azure/                    # Azure infrastructure (AKS)
+│       ├── provider.tf           # Provider config + HCP Terraform state
+│       ├── variables.tf          # Input variables
+│       ├── locals.tf             # Local values & naming
+│       ├── rg.tf                 # Resource Groups
+│       ├── network.tf            # VNet + subnets
+│       ├── cluster.tf            # AKS cluster
+│       └── outputs.tf            # Exported values
+│   # (terraform/gcp/ planned for GKE Terraform automation)
+├── k8s/                          # Kubernetes manifests (cloud-agnostic)
 │   ├── namespace.yaml            # Kronos namespace
 │   ├── configmap.yaml            # App configuration
 │   ├── deployment.yaml           # Flask app deployment
@@ -316,7 +510,7 @@ Kronos/
 │   └── kustomization.yaml        # Kustomize overlay
 ├── Dockerfile                    # Multi-stage Docker build
 ├── .dockerignore                 # Docker build exclusions
-├── azure-pipelines.yml           # CI/CD pipeline
+├── azure-pipelines.yml           # Azure DevOps CI/CD pipeline
 └── README.md                     # This file
 ```
 
@@ -325,15 +519,23 @@ Kronos/
 ### Destroy All Resources
 
 ```bash
-# Remove Kubernetes resources
+# Remove Kubernetes resources (all clouds)
 kubectl delete namespace kronos
 
 # Destroy Azure infrastructure (via Terraform)
 cd terraform/azure
 terraform destroy
+
+# Destroy AWS infrastructure (via Terraform)
+cd terraform/aws
+terraform destroy
+
+# Destroy GCP infrastructure (via gcloud)
+gcloud container clusters delete kronos-gke-cluster --region=us-central1
+gcloud artifacts repositories delete kronos-repo --location=us-central1
 ```
 
-**Cost**: Destroying the infrastructure prevents ongoing Azure charges.
+**Cost**: Destroying the cluster, load balancer, and registry resources prevents ongoing Azure, AWS, and GCP charges.
 
 ## Support & Contributing
 
@@ -343,4 +545,4 @@ terraform destroy
 
 ---
 
-**Last Updated**: May 2, 2026
+**Last Updated**: December 9, 2026
